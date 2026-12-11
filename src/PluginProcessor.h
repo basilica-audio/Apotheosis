@@ -9,7 +9,9 @@
 // Apotheosis: a lookahead brickwall true-peak limiter. Signal flow lives in
 // TruePeakLimiterEngine (src/dsp) so it stays unit-testable independent of
 // this AudioProcessor; this class is just APVTS + host plumbing around it.
-class ApotheosisAudioProcessor final : public juce::AudioProcessor
+class ApotheosisAudioProcessor final : public juce::AudioProcessor,
+                                       public juce::AsyncUpdater,
+                                       private juce::AudioProcessorValueTreeState::Listener
 {
 public:
     ApotheosisAudioProcessor();
@@ -29,6 +31,11 @@ public:
     // default), or host delay compensation shifts it early.
     void processBlockBypassed (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
     using juce::AudioProcessor::processBlockBypassed;
+
+    // Lookahead, Oversampling and OS Filter size buffers and set the latency.
+    // A change while prepared re-prepares the engine here, on the message
+    // thread, with processing suspended, and reports the new latency.
+    void handleAsyncUpdate() override;
 
     //==============================================================================
     juce::AudioProcessorEditor* createEditor() override;
@@ -90,6 +97,21 @@ public:
     void resetMaxGainReduction() noexcept { engine.resetMaxGainReduction(); }
 
 private:
+    void parameterChanged (const juce::String& parameterID, float newValue) override;
+
+    // Seeds the engine from the APVTS and (re)builds everything that depends
+    // on the setup parameters. Callers hold prepareLock.
+    void prepareEngine();
+    bool setupParametersChanged() const noexcept;
+
+    // Serialises prepareToPlay()/releaseResources() against handleAsyncUpdate().
+    juce::CriticalSection prepareLock;
+    double preparedSampleRate = 0.0;
+    int preparedBlockSize = 0;
+    float preparedLookaheadMs = 0.0f;
+    int preparedOversampling = 0;
+    int preparedOsPhase = 0;
+
     // Pushes every live (not prepare-latched) parameter into the engine.
     void pushLiveParameters() noexcept;
 
