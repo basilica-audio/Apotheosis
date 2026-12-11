@@ -24,6 +24,12 @@ public:
 
     void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
 
+    // The plugin reports latency, so host bypass must delay the dry signal by
+    // exactly that amount instead of passing it straight through (JUCE's
+    // default), or host delay compensation shifts it early.
+    void processBlockBypassed (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+    using juce::AudioProcessor::processBlockBypassed;
+
     //==============================================================================
     juce::AudioProcessorEditor* createEditor() override;
     bool hasEditor() const override;
@@ -84,7 +90,23 @@ public:
     void resetMaxGainReduction() noexcept { engine.resetMaxGainReduction(); }
 
 private:
+    // Pushes every live (not prepare-latched) parameter into the engine.
+    void pushLiveParameters() noexcept;
+
+    // Runs the dry delay line over `buffer`. It is fed on every block so a
+    // bypass toggle has valid history; with replaceWithDelayed the buffer is
+    // overwritten with the input from getLatencySamples() ago.
+    void runBypassDelay (juce::AudioBuffer<float>& buffer, bool replaceWithDelayed) noexcept;
+
     TruePeakLimiterEngine engine;
+
+    // Sized in prepareToPlay() to the reported latency.
+    juce::AudioBuffer<float> bypassDelay;
+    int bypassDelayPosition = 0;
+
+    // While bypassed the engine keeps running on this copy of the input, so
+    // leaving bypass never replays audio from before it was engaged.
+    juce::AudioBuffer<float> bypassEngineScratch;
 
     // Raw atomic pointers into the APVTS-managed parameter values, resolved
     // once at construction time so processBlock() never has to search for
