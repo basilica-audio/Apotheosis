@@ -755,3 +755,68 @@ TEST_CASE ("Oversampling CPU benchmark per factor/phase", "[.os-benchmark]")
 
     SUCCEED();
 }
+
+//==============================================================================
+// MEASUREMENT PROBE (temporary): default path (guard off) over hot programme.
+//==============================================================================
+TEST_CASE ("PROBE: guard-off true-peak excess on hot programme", "[truepeak][probe]")
+{
+    constexpr double ceilingDb = -1.0;
+    constexpr int blockSize = 512;
+    constexpr int numSamples = 48000;
+    double worst = -100.0;
+
+    for (const double rate : { 44100.0, 48000.0 })
+        for (const float inputGain : { 4.0f, 12.0f, 24.0f })
+            for (const float clipMix : { 0.0f, 100.0f })
+                for (int signal = 0; signal < 5; ++signal)
+                {
+                    TruePeakLimiterEngine engine;
+                    engine.setInputGainDb (inputGain);
+                    engine.setCeilingDb (static_cast<float> (ceilingDb));
+                    engine.setClipMixPercent (clipMix);
+                    engine.prepare ({ rate, static_cast<juce::uint32> (blockSize), 2 });
+
+                    juce::AudioBuffer<float> buffer (2, numSamples);
+                    juce::Random random (42);
+
+                    for (int n = 0; n < numSamples; ++n)
+                    {
+                        const auto sine = [n, rate] (double f) { return std::sin (juce::MathConstants<double>::twoPi * f * n / rate); };
+                        double value = 0.0;
+
+                        switch (signal)
+                        {
+                            case 0: value = random.nextFloat() * 2.0f - 1.0f; break;                  // white noise
+                            case 1: value = sine (997.0) >= 0.0 ? 0.9 : -0.9; break;                  // square
+                            case 2: value = sine (rate / 4.0 + 1.0); break;                           // inter-sample sine
+                            case 3: value = 0.5 * sine (60.0) + 0.5 * sine (5000.0); break;           // two-tone
+                            default: value = (n % 4800) < 96 ? (random.nextFloat() * 2.0f - 1.0f) : 0.1 * sine (110.0); break; // bursts
+                        }
+
+                        buffer.setSample (0, n, static_cast<float> (value));
+                        buffer.setSample (1, n, static_cast<float> (value));
+                    }
+
+                    juce::dsp::AudioBlock<float> whole (buffer);
+
+                    for (int start = 0; start + blockSize <= numSamples; start += blockSize)
+                    {
+                        auto chunk = whole.getSubBlock (static_cast<size_t> (start), static_cast<size_t> (blockSize));
+                        engine.process (chunk);
+                    }
+
+                    buffer.setSize (2, (numSamples / blockSize) * blockSize, true);
+
+                    const auto excess4x = toDb (complianceMeter4x (buffer, 8192)) - ceilingDb;
+                    const auto excess8x = toDb (referenceMeter8x().measure (buffer, 8192)) - ceilingDb;
+                    const auto excessSample = toDb (TestHelpers::peakAbsolute (buffer)) - ceilingDb;
+                    worst = std::max (worst, excess4x);
+
+                    std::printf ("PROBE rate=%.0f gain=%.0f clip=%.0f signal=%d over4x=%.3f over8x=%.3f overSample=%.3f\n",
+                                 rate, inputGain, clipMix, signal, excess4x, excess8x, excessSample);
+                }
+
+    std::fflush (stdout);
+    CHECK (worst <= 0.05);
+}
