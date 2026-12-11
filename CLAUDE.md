@@ -16,7 +16,7 @@ Core DSP unchanged since v0.2.0, **118/118 Catch2 tests green** locally. CI (mac
 
 ## Build & test
 ```sh
-export CPM_SOURCE_CACHE="$HOME/.cache/CPM"      # shared JUCE 8.0.14 + Catch2 cache
+export CPM_SOURCE_CACHE="$HOME/.cache/CPM"      # shared JUCE 8.0.18-security + Catch2 cache
 cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
 cmake --build build --target Tests Apotheosis_Standalone --parallel 4
 ctest --test-dir build --output-on-failure
@@ -24,7 +24,7 @@ ctest --test-dir build --output-on-failure
 Release/universal + pluginval + auval run in CI, not locally.
 
 ## Conventions & guardrails
-- JUCE 8.0.14 via CPM · C++20 · AGPLv3 · Pamplejuce `SharedCode` pattern · manufacturer `Yvsv`, plugin code `Apth`, `com.yvesvogl.apotheosis`.
+- JUCE 8.0.18-security via CPM · C++20 · AGPLv3 · Pamplejuce `SharedCode` pattern · manufacturer `Yvsv`, plugin code `Apth`, `com.yvesvogl.apotheosis`.
 - **Real-time safety:** no alloc/lock/file-IO/logging on the audio thread; allocate in `prepareToPlay`; `reset()` clears all state; `ScopedNoDenormals`; smoothed params; report latency via `setLatencySamples` where the chain adds any.
 - **DryWetMixer gotcha (JUCE 8.0.14):** prime `setWetMixProportion(mix)` before `reset()` in `prepare()` (else it ramps from 100% wet). See sibling `overture`.
 - **`main` is protected** — no direct commits; feature branch + PR, green CI required (Conventional Commits). New DSP needs tests (null/reference, NaN/Inf sweep, state round-trip, latency).
