@@ -5,6 +5,9 @@
 
 #include <BinaryData.h>
 
+#include <cmath>
+#include <limits>
+
 namespace
 {
     // The small, Apotheosis-specific config surface PresetManager needs
@@ -215,6 +218,12 @@ void ApotheosisAudioProcessor::prepareToPlay (double sampleRate, int samplesPerB
     // Latency = Lookahead (converted to samples) + the 4x oversampler's own
     // round-trip latency (see docs/architecture.md).
     setLatencySamples (engine.getLatencySamples());
+
+    const auto numChannels = juce::jmax (1, getTotalNumOutputChannels());
+    bypassDelay.setSize (numChannels, juce::jmax (1, engine.getLatencySamples()));
+    bypassDelay.clear();
+    bypassDelayPosition = 0;
+    bypassEngineScratch.setSize (numChannels, juce::jmax (1, samplesPerBlock));
 }
 
 void ApotheosisAudioProcessor::releaseResources()
@@ -224,6 +233,8 @@ void ApotheosisAudioProcessor::releaseResources()
 void ApotheosisAudioProcessor::reset()
 {
     engine.reset();
+    bypassDelay.clear();
+    bypassDelayPosition = 0;
 }
 
 bool ApotheosisAudioProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
@@ -255,6 +266,75 @@ void ApotheosisAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, j
     for (auto channel = totalNumInputChannels; channel < totalNumOutputChannels; ++channel)
         buffer.clear (channel, 0, buffer.getNumSamples());
 
+    runBypassDelay (buffer, false);
+    pushLiveParameters();
+
+    juce::dsp::AudioBlock<float> block (buffer);
+    engine.process (block);
+}
+
+void ApotheosisAudioProcessor::processBlockBypassed (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
+{
+    juce::ScopedNoDenormals noDenormals;
+
+    for (auto channel = getTotalNumInputChannels(); channel < getTotalNumOutputChannels(); ++channel)
+        buffer.clear (channel, 0, buffer.getNumSamples());
+
+    pushLiveParameters();
+
+    const auto numChannels = juce::jmin (buffer.getNumChannels(), bypassEngineScratch.getNumChannels());
+    const auto chunkCapacity = bypassEngineScratch.getNumSamples();
+
+    for (int start = 0; numChannels > 0 && chunkCapacity > 0 && start < buffer.getNumSamples(); start += chunkCapacity)
+    {
+        const auto length = juce::jmin (chunkCapacity, buffer.getNumSamples() - start);
+
+        for (int channel = 0; channel < numChannels; ++channel)
+            bypassEngineScratch.copyFrom (channel, 0, buffer, channel, start, length);
+
+        auto block = juce::dsp::AudioBlock<float> (bypassEngineScratch)
+                         .getSubsetChannelBlock (0, static_cast<size_t> (numChannels))
+                         .getSubBlock (0, static_cast<size_t> (length));
+        engine.process (block);
+    }
+
+    runBypassDelay (buffer, true);
+}
+
+void ApotheosisAudioProcessor::runBypassDelay (juce::AudioBuffer<float>& buffer, bool replaceWithDelayed) noexcept
+{
+    const auto numChannels = juce::jmin (buffer.getNumChannels(), bypassDelay.getNumChannels());
+    const auto delayLength = bypassDelay.getNumSamples();
+
+    if (numChannels == 0 || delayLength == 0)
+        return;
+
+    auto position = bypassDelayPosition;
+
+    for (int channel = 0; channel < numChannels; ++channel)
+    {
+        auto* data = buffer.getWritePointer (channel);
+        auto* ring = bypassDelay.getWritePointer (channel);
+        position = bypassDelayPosition;
+
+        for (int sample = 0; sample < buffer.getNumSamples(); ++sample)
+        {
+            const auto delayed = ring[position];
+            ring[position] = std::isfinite (data[sample]) ? data[sample] : 0.0f;
+
+            if (replaceWithDelayed)
+                data[sample] = delayed;
+
+            if (++position == delayLength)
+                position = 0;
+        }
+    }
+
+    bypassDelayPosition = position;
+}
+
+void ApotheosisAudioProcessor::pushLiveParameters() noexcept
+{
     // InputGain/Ceiling/Release/ReleaseCurve/Dither/ClipMix/Attack/Auto
     // Release/Stereo Link/Dither Shape are all cheap to update every block
     // (smoothed internally where audible, no allocation either way).
@@ -280,9 +360,6 @@ void ApotheosisAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, j
     engine.setNoiseShaping (static_cast<int> (noiseShapingChoice->load (std::memory_order_relaxed)));
     engine.setDeltaListen (deltaListenEnabled->load (std::memory_order_relaxed) >= 0.5f);
     engine.setUnityGainMonitor (unityGainMonitorEnabled->load (std::memory_order_relaxed) >= 0.5f);
-
-    juce::dsp::AudioBlock<float> block (buffer);
-    engine.process (block);
 }
 
 //==============================================================================
@@ -329,8 +406,28 @@ void ApotheosisAudioProcessor::setStateInformation (const void* data, int sizeIn
     // so v1/v2/v3 states all load through this single unconditional path.
     // Unknown properties (e.g. a newer schema's additions, or the GUI's
     // uiScaleStep) ride along untouched inside the tree.
-    if (xmlState != nullptr && xmlState->hasTagName (apvts.state.getType()))
-        apvts.replaceState (juce::ValueTree::fromXml (*xmlState));
+    if (xmlState == nullptr || ! xmlState->hasTagName (apvts.state.getType()))
+        return;
+
+    auto state = juce::ValueTree::fromXml (*xmlState);
+
+    // State chunks are untrusted. "nan"/"inf" parse as such and survive the
+    // parameter range's clamp, and a NaN Ceiling disables the ceiling clamp,
+    // so any value without a finite float representation loads as the default.
+    for (auto child : state)
+    {
+        const auto* parameter = apvts.getParameter (child.getProperty ("id").toString());
+
+        if (parameter == nullptr || ! child.hasProperty ("value"))
+            continue;
+
+        const auto value = static_cast<double> (child.getProperty ("value"));
+
+        if (! std::isfinite (value) || std::abs (value) > static_cast<double> (std::numeric_limits<float>::max()))
+            child.setProperty ("value", parameter->convertFrom0to1 (parameter->getDefaultValue()), nullptr);
+    }
+
+    apvts.replaceState (state);
 }
 
 //==============================================================================

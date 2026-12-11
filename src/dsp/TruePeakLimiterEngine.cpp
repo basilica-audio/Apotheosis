@@ -590,14 +590,18 @@ void TruePeakLimiterEngine::processChunk (juce::dsp::AudioBlock<float>& block)
 
     // Sanitise non-finite input up front: NaN/Inf entering the oversampler's
     // internal IIR filter state would otherwise poison it indefinitely,
-    // long after the offending samples themselves have passed through.
+    // long after the offending samples themselves have passed through. Huge
+    // finite samples are bounded too: Input Gain or the filters would turn
+    // them into Inf. The bound (+120 dBFS) is far above any real signal.
+    constexpr float inputBound = 1.0e6f;
+
     for (size_t channel = 0; channel < numChannels; ++channel)
     {
         auto* data = block.getChannelPointer (channel);
 
         for (size_t sample = 0; sample < numSamples; ++sample)
-            if (! std::isfinite (data[sample]))
-                data[sample] = 0.0f;
+            data[sample] = std::isfinite (data[sample]) ? juce::jlimit (-inputBound, inputBound, data[sample])
+                                                        : 0.0f;
     }
 
     juce::dsp::ProcessContextReplacing<float> context (block);

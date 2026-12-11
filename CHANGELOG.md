@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Host bypass now keeps the reported latency.** `processBlockBypassed` delays the dry signal by
+  exactly `getLatencySamples()`; before, JUCE's default passed it through early. The limiter keeps
+  running while bypassed, so leaving bypass does not replay old audio (the meters therefore keep
+  moving). Not a sound change for active processing.
+- **Non-finite values in a saved state load as the parameter default.** A `nan` Ceiling previously
+  reached the engine. Not a sound change for valid sessions.
+- **Huge finite input samples no longer poison the filters** (input is bounded at +120 dBFS). Not a
+  sound change for real signals.
+
 ### Security
 
 - **JUCE bumped from 8.0.14 to 8.0.18-security.** The four upstream releases since 8.0.14 are
