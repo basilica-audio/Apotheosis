@@ -27,10 +27,8 @@
 //
 // Group delay: (48 - 1) / (2 * 4) = 5.875 BASE-RATE samples wherever the
 // bank runs - identical at 44.1 k and 48 k, and (because the 2x tier reuses
-// the same bank) identical at 88.2-96 k too. The engine's true-peak-guard
-// alignment delay is therefore the per-rate-policy-tier CONSTANT
-// ceil(5.875) = 6 base samples below 176.4 kHz and 0 at/above - explicitly
-// NOT scaled with the sample rate (brief section 3.2's table).
+// the same bank) identical at 88.2-96 k too. OutputCeilingLimiter sizes its
+// lookahead around it.
 class TruePeakInterpolator
 {
 public:
@@ -74,13 +72,6 @@ public:
             return RatePolicy::twoPhase;
 
         return RatePolicy::passThrough;
-    }
-
-    // The engine's always-in-path guard-delay constant per rate-policy tier
-    // (see the class comment): 6 base samples below 176.4 kHz, 0 at/above.
-    static constexpr int guardDelaySamplesForSampleRate (double sampleRate) noexcept
-    {
-        return policyForSampleRate (sampleRate) == RatePolicy::passThrough ? 0 : 6;
     }
 
     void prepare (double sampleRate) noexcept
@@ -174,9 +165,4 @@ namespace truepeak_detail
 
     static_assert (phasesAreSymmetric(),
                    "BS.1770-4 coefficient table transcription error: phases must be pairwise mirror-symmetric");
-
-    static_assert (TruePeakInterpolator::guardDelaySamplesForSampleRate (44100.0) == 6);
-    static_assert (TruePeakInterpolator::guardDelaySamplesForSampleRate (48000.0) == 6);
-    static_assert (TruePeakInterpolator::guardDelaySamplesForSampleRate (96000.0) == 6);
-    static_assert (TruePeakInterpolator::guardDelaySamplesForSampleRate (192000.0) == 0);
 }

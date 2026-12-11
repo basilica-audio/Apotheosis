@@ -6,7 +6,7 @@
 
 ## What it is
 
-Apotheosis is a lookahead, oversampled **true-peak brickwall limiter** for the master bus. It is the last processor before export/streaming, not a general-purpose compressor: its one job is to guarantee the output's true (inter-sample, reconstructed continuous-time) peak never exceeds a Ceiling you set, while doing as little else to the sound as possible - or, if you dial in some Clip Mix, giving you a second, more aggressive "clipper" character on top of that guarantee.
+Apotheosis is a lookahead, oversampled **true-peak brickwall limiter** for the master bus. It is the last processor before export/streaming, not a general-purpose compressor: its one job is to hold the output's true (inter-sample) peak, as measured by a BS.1770-4 4x meter, at a Ceiling you set, while doing as little else to the sound as possible - or, if you dial in some Clip Mix, giving you a second, more aggressive "clipper" character on top of that guarantee.
 
 ## Where it sits in a heavy production chain
 
@@ -27,7 +27,7 @@ Input -> Input Gain -> [4x/8x/16x oversampled] true-peak detect (Stereo Link-wei
                                                                           |
                        ceiling clamp <-- Clip Mix blend <-- apply gain to lookahead-delayed signal <-+
                                 |
-     Output <-- Delta / Unity Gain <-- Dither (Legacy/Weighted) <-- True Peak Guard <-- [downsample]
+     Output <-- Delta / Unity Gain <-- Dither (Legacy/Weighted) <-- Output ceiling stage <-- [downsample]
 ```
 
 Input Gain, true-peak detection, the lookahead gain-reduction envelope, the Style attack smoother and release stages, the Clip Mix blend, and the final ceiling clamp all happen **inside the same oversampled domain** (4x by default; 8x or 16x if you choose), before downsampling back to your project's sample rate. The True Peak Guard, dither and the two audition modes run *after* downsampling, at your project's sample rate, because that is the signal a delivery meter actually sees. This is what makes the never-exceed-ceiling guarantee hold structurally rather than by inference: the limiter never detects a peak at high resolution and then tries to fix it after throwing that resolution away. See [`docs/architecture.md`](architecture.md) for the full engineering breakdown, including the latency model and the internal headroom-margin rationale.
@@ -54,7 +54,7 @@ Input Gain, true-peak detection, the lookahead gain-reduction envelope, the Styl
 | **Style** *(v0.4.0)* | Classic / Transparent / Punchy / Bus / Safe | Classic | – | The single most consequential v0.4.0 control: it selects how the gain envelope is *shaped*. **Classic** (the default) is the literal v0.2.0 behaviour, unchanged - a rectangular sliding-minimum attack plus the Attack transient classifier. The four new styles replace both: the attack becomes a **cascaded-box FIR smoother**, which removes the sharp corners in the gain envelope that cause low-frequency intermodulation distortion on bass-heavy material, and the transient classifier becomes **two concurrent release followers** (a fast one, depth-capped to the top few dB of gain reduction, handling transient tops; a slow one carrying the sustained programme gain reduction). The FIR smoother is why the styles are transparent at depth: because a mean of values that are each at least the window minimum is itself at least that minimum, a smoothed envelope **cannot overshoot** - the guarantee is structural, not a clamp. See the per-style table below. |
 | **Oversampling** *(v0.4.0)* | 4x / 8x / 16x | 4x | – | How far the detection-and-limiting domain is oversampled. **4x** (the default) is the exact v0.2.0 chain. **8x** and **16x** push aliasing from the clipper path and from the gain envelope's own sharp edges further down (measurably: see the alias floors under "Oversampling: what the factors buy you" below), at a real CPU and latency cost. **This is a "setup" parameter exactly like Lookahead** - see the prepare-latch note under the latency table. At high project sample rates the engine internally caps the effective factor (8x maximum at 96 kHz and above, 4x maximum at 176.4 kHz and above); the control keeps whatever you set it to, so the setting travels correctly back to a 48 kHz session. |
 | **OS Filter** *(v0.4.0)* | Minimum Phase / Linear Phase | Minimum Phase | – | The filter class used by the oversampler. **Minimum Phase** (the default) is v0.2.0's polyphase allpass IIR halfband: the lowest latency, no pre-ringing, but non-linear phase. **Linear Phase** uses FIR equiripple halfbands: perfectly preserved phase relationships and better null-test behaviour in a mastering stack, at the cost of roughly 50-70 samples of extra latency and some pre-ringing on hard transients. Same prepare-latch contract as Oversampling. |
-| **True Peak Guard** *(v0.4.0)* | Off / On | Off | – | Turns the Ceiling from a *margin-based* promise into a **measured** one. With the guard on, a BS.1770-4-compliant 4x interpolating true-peak detector runs on the final output, after downsampling - the same measurement a compliant delivery meter performs - and whenever it reads above your Ceiling, the output is ducked by exactly the excess, for exactly the duration of the excess (attack under 0.1 ms, release 5 ms). It is a micro-correction, not a second limiter: on material that never exceeds the Ceiling it does nothing at all. Turn it on for anything you are delivering to a platform with a published true-peak spec. Its alignment delay is **always** in the signal path whether the guard is on or off, so switching or automating it can never change the plugin's reported latency mid-session. |
+| **True Peak Guard** *(v0.4.0)* | Off / On | On | – | Chooses what the output stage holds at the Ceiling. That stage is a short lookahead limiter after downsampling. **On:** a BS.1770-4 4x true-peak meter reads at or below the Ceiling. **Off:** sample peaks stay at or below the Ceiling, but inter-sample peaks can exceed it by several dB on clipped material. The latency is the same either way. |
 | **Noise Shaping** *(v0.4.0)* | Legacy / Weighted | Legacy | – | Only has an audible effect when **Dither** is not Off. **Legacy** (the default) routes through the untouched v0.2.0 dither code, including the Dither Shape choice - bit-identical to v0.2.0. **Weighted** replaces it with a psychoacoustically shaped requantiser: per-channel TPDF plus a 9th-order error-feedback noise shaper fitted to an inverse audibility curve, which pushes quantisation noise into the frequency regions where hearing is least sensitive. Measured against flat TPDF, this buys at least 15 dB of F-weighted perceived noise-floor improvement at 16-bit (the asserted floor; the shipped coefficient table measures 20.05 dB at 48 kHz). **Precedence: when Noise Shaping is Weighted, it supersedes Dither Shape entirely** - the Flat/Shaped choice no longer does anything. The curve is optimised for 44.1/48 kHz delivery; it is still used unchanged at higher rates. |
 | **Delta** *(v0.4.0)* | Off / On | Off | – | A monitor mode: the output becomes *what the limiter removed* (the processed signal minus the sample-aligned dry signal) instead of the processed signal. It is the fastest way to hear whether your limiting is transparent - if Delta is close to silent, almost nothing is being taken away; if you can identify instruments in it, you are limiting harder than you think. Toggling is crossfaded over 10 ms, so it is safe to automate. Delta bypasses dither (you are auditioning, not rendering) but still passes the final safety clamp. **Not a render mode - turn it off before you bounce.** |
 | **Unity Gain** *(v0.4.0)* | Off / On | Off | – | A monitor mode: trims the output by exactly minus your Input Gain, so you can A/B different drive amounts at **matched loudness** rather than being fooled by the fact that louder always sounds better. Move Input Gain with Unity Gain on and you hear the *character* of more limiting without the level difference. When Delta and Unity Gain are both on, **Delta wins** (it is already a monitor mode). |
@@ -113,31 +113,23 @@ pre-v0.4.0 session can already be using. See
 
 ### Latency
 
-Apotheosis reports its latency to your host, which compensates for it automatically on every track - you never need to correct for it manually. The table is the honest total at the **default 5 ms Lookahead**: lookahead + the oversampler's round trip + the True Peak Guard's constant 6-sample alignment delay. Changing Lookahead moves every number by the same amount.
+Apotheosis reports its latency to your host, which compensates for it automatically on every track - you never need to correct for it manually. The table is the honest total at the **default 5 ms Lookahead**: lookahead + the oversampler's round trip + the output ceiling stage's constant lookahead (25 samples). Changing Lookahead moves every number by the same amount.
 
 | Project rate | 4x Min | 8x Min | 16x Min | 4x Linear | 8x Linear | 16x Linear |
 |---|---|---|---|---|---|---|
-| 44.1 kHz | 232 | 232 | 232 | 283 | 286 | 286 |
-| 48 kHz | 252 | 252 | 252 | 303 | 306 | 306 |
-| 96 kHz | 492 | 492 | 492 | 543 | 546 | 546 |
-| 192 kHz | 966 | 966 | 966 | 1017 | 1017 | 1017 |
+| 44.1 kHz | 251 | 251 | 251 | 302 | 305 | 305 |
+| 48 kHz | 271 | 271 | 271 | 322 | 325 | 325 |
+| 96 kHz | 511 | 511 | 511 | 562 | 565 | 565 |
+| 192 kHz | 981 | 981 | 981 | 1032 | 1032 | 1032 |
 
 All values in samples at the project rate. Three things worth knowing:
 
-- **Minimum Phase costs nothing extra as the factor rises.** The IIR allpass halfband chain's latency is effectively zero at every factor, so the whole minimum-phase column is just lookahead + 6. Linear Phase is where the factor shows up, and even there the step from 4x to 8x is 3 samples.
-- **The 6-sample True Peak Guard delay is always present** below 176.4 kHz, whether the guard is on or off, and it is 0 at 176.4 kHz and above. That is deliberate: a delay that appeared and disappeared with the toggle would glitch your host's delay compensation every time the parameter was automated. It is a pure delay, so it changes nothing about the audio content.
+- **Minimum Phase costs nothing extra as the factor rises.** The IIR allpass halfband chain's latency is effectively zero at every factor, so the whole minimum-phase column is just lookahead + 25 (+ 15 at 192 kHz). Linear Phase is where the factor shows up, and even there the step from 4x to 8x is 3 samples.
+- **The output stage's lookahead is always present** (25 samples below 176.4 kHz, 15 at and above), with True Peak Guard on or off, so automating the guard never changes your host's delay compensation.
 - **At 192 kHz the 8x and 16x rows equal the 4x row** because the engine derates the effective factor at high project rates (see Oversampling above).
 
 Two more things worth knowing if you null-test or measure latency yourself:
 
-- **Comparing a v0.4.0 render against a v0.2.0 one? Shift by exactly
-  6 samples** (below 176.4 kHz; 0 at and above). The guard's alignment delay
-  is a pure integer delay - it changes *when* the output arrives, never a
-  single sample *value* - so with that shift applied, a v0.4.0 render at the
-  default settings nulls against a v0.2.0 render completely. This is
-  verified rather than claimed: the project's regression tests compare
-  against committed v0.2.0 renders with exactly this compensation and assert
-  bit-exactness.
 - **On 8x and 16x Minimum Phase, an impulse's energy maximum lands one
   sample after the reported latency.** JUCE derives an IIR chain's latency
   from its phase delay near DC - which is precisely the convention hosts
@@ -174,7 +166,7 @@ produced on the release measurement run.
 |---|---|---|
 | The non-Classic styles' gain envelope never overshoots | Zero violations across 10 080 randomised signals (4 styles x 3 lookahead settings), **with the final safety clamp bypassed** | 0 violations |
 | With True Peak Guard on, a compliant BS.1770-4 4x meter reads at or below your Ceiling | <= Ceiling + 0.05 dB on every corpus item, including a near-Nyquist inter-sample-peak case | At a -1.0 dBTP Ceiling: -1.128 / -1.287 / -1.293 / -1.733 dBTP |
-| The True Peak Guard's alignment delay is a constant | Exactly 6 samples at 44.1 / 48 / 96 kHz, 0 at 192 kHz - never scaled by sample rate | 6 / 6 / 6 / 0 |
+| The output stage's lookahead is a constant | Exactly 25 samples at 44.1 / 48 / 96 kHz, 15 at 192 kHz | 25 / 25 / 25 / 15 |
 | Weighted noise shaping beats flat TPDF | >= 15 dB F-weighted improvement at 16-bit | 20.05 dB |
 | Alias products stay below the per-factor floor | -70 dBc at 4x, -90 dBc at 8x, -100 dBc at 16x Linear | within bounds |
 | Oversampling is tonally transparent | Pass-through flat within +-0.1 dB to 20 kHz, all six factor/phase combinations | 0.0004 dB worst case |
@@ -246,7 +238,7 @@ The preset bar's own interface text (button labels, menu items, dialog messages)
 - **If you are starting a new master, start on Style: Transparent rather than Classic.** Classic is the default only because it has to be - it is what protects existing sessions. Transparent is the better limiter.
 - **Use Delta to decide how hard to limit.** Push Input Gain until you can start to identify instruments in the Delta signal, then back off. It is far more reliable than deciding by ear at two different loudnesses.
 - **Use Unity Gain whenever you are comparing two Input Gain settings.** Louder always sounds better; matched loudness is the only way to hear whether it actually is better.
-- **Turn True Peak Guard on for anything with a delivery spec**, and leave the Ceiling where the spec says. The guard is what makes the number true rather than probable.
+- **Keep True Peak Guard on for anything with a delivery spec**, and leave the Ceiling where the spec says. A higher-resolution reconstruction than the 4x meter can still read above the Ceiling on content close to Nyquist, so leave some margin if a platform measures that way.
 - **Set Oversampling and OS Filter at the start of a session, not during it.** They only take effect when the host re-initialises the plugin, so changing one mid-mix and listening for a difference will mislead you. 4x Minimum Phase is a perfectly good default; reach for 16x Linear Phase for archival work, not routinely.
 - **Reach for Stereo Link below 100% only when a hard-panned element is visibly pulling the opposite channel's gain reduction down with it** (check the Wide Image Preserve factory preset as a starting point) - full linking is the safer, more conventional choice for most mastering work.
 

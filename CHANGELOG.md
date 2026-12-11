@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Sound change** (needs a listening sign-off before release): a new base-rate
+  limiter after the decimator holds the Ceiling on the actual output. Before,
+  the decimation filter could overshoot it by several dB, in sample peak too
+  (measured up to +6.5 dB with Clip Mix at 100 %, +1.4 dB without clipping).
+  Hot or clipped material is now quieter at its peaks.
+- **Sound change**: True Peak Guard is On by default and now selects the
+  detector of that limiter: On holds true peak (BS.1770-4 4x meter), Off holds
+  sample peak. Saved states that contain the parameter keep their value; states
+  from before it existed get On.
+- Reported latency grows by 19 samples below 176.4 kHz (15 samples above).
+- **Sound change** while Ceiling is automated: it is applied per sample instead
+  of once per host block.
+
 ### Fixed
 
 - **Host bypass now keeps the reported latency.** `processBlockBypassed` delays the dry signal by

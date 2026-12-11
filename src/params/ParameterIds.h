@@ -136,15 +136,11 @@ namespace ParamIDs
     // `oversampling` above.
     inline constexpr auto osPhase = "osPhase";
 
-    // True Peak Guard: opt-in output micro-correction stage (default Off).
-    // A BS.1770-4-compliant 4x interpolating detector runs on the final
-    // base-rate output; while the measured true peak exceeds the Ceiling,
-    // the output is ducked by exactly the excess (attack <= 0.1 ms, release
-    // 5 ms, only for the duration of the over). The guard's small alignment
-    // delay line is ALWAYS in the signal path (a constant +6 base samples
-    // below 176.4 kHz, +0 above; pure delay when the guard is Off), so
-    // toggling/automating this parameter can never change the reported
-    // latency mid-session. See TruePeakLimiterEngine::setTpGuard.
+    // True Peak Guard (default On): selects the detector of the base-rate
+    // output ceiling stage (see dsp/OutputCeilingLimiter.h). On: a
+    // BS.1770-4 4x meter reads at or below the Ceiling. Off: sample peaks are
+    // held at the Ceiling, inter-sample peaks are not. The stage's lookahead
+    // is always in the path, so toggling this never changes latency.
     inline constexpr auto tpGuard = "tpGuard";
 
     // Noise Shaping: Legacy (default - routes through the untouched v0.2.0

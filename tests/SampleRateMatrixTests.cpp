@@ -87,16 +87,16 @@ namespace
 
         if (sampleRate == 44100.0)
         {
-            if (! linear) return 232;
-            if (is8x || is16x) return 286;
-            return 283;
+            if (! linear) return 251;
+            if (is8x || is16x) return 305;
+            return 302;
         }
 
         if (sampleRate == 96000.0)
         {
-            if (! linear) return 492;
-            if (is8x || is16x) return 546;
-            return 543;
+            if (! linear) return 511;
+            if (is8x || is16x) return 565;
+            return 562;
         }
 
         if (sampleRate == 192000.0)
@@ -104,7 +104,7 @@ namespace
             // Engine derates the effective factor at/above 176.4 kHz (4x
             // max), so every column collapses to the 4x figure - docs/
             // manual.md: "At 192 kHz the 8x and 16x rows equal the 4x row".
-            return linear ? 1017 : 966;
+            return linear ? 1032 : 981;
         }
 
         FAIL ("no documented latency for this sample rate: " << sampleRate);
