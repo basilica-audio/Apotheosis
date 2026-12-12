@@ -69,7 +69,7 @@ namespace tbst
             "Lookahead",
             juce::NormalisableRange<float> (0.1f, 20.0f, 0.01f),
             5.0f,
-            juce::AudioParameterFloatAttributes().withLabel ("ms")));
+            juce::AudioParameterFloatAttributes().withLabel ("ms").withAutomatable (false)));
 
         //======================================================================
         // Release Curve: shapes the release (increasing-gain) phase only -
@@ -165,21 +165,22 @@ namespace tbst
             0));
 
         // Oversampling: 4x (default - the exact v0.2.0 chain) / 8x / 16x.
-        // Prepare-latched, exactly like Lookahead: takes effect at the next
-        // host-driven prepareToPlay() only. Not intended for automation.
+        // Like Lookahead, a change re-prepares the engine, so not automatable.
         layout.add (std::make_unique<juce::AudioParameterChoice> (
             juce::ParameterID { ParamIDs::oversampling, 1 },
             "Oversampling",
             juce::StringArray { "4x", "8x", "16x" },
-            0));
+            0,
+            juce::AudioParameterChoiceAttributes().withAutomatable (false)));
 
         // OS Filter: Minimum Phase (default, v0.2.0's filter class) /
-        // Linear Phase. Prepare-latched like Oversampling above.
+        // Linear Phase. Not automatable, like Oversampling above.
         layout.add (std::make_unique<juce::AudioParameterChoice> (
             juce::ParameterID { ParamIDs::osPhase, 1 },
             "OS Filter",
             juce::StringArray { "Minimum Phase", "Linear Phase" },
-            0));
+            0,
+            juce::AudioParameterChoiceAttributes().withAutomatable (false)));
 
         // True Peak Guard: detector of the output ceiling stage. On (default)
         // holds true peak at the Ceiling, Off holds sample peak only. Latency

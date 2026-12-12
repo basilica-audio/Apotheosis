@@ -118,22 +118,17 @@ namespace ParamIDs
     inline constexpr auto limitStyle = "limitStyle";
 
     // Oversampling: 4x (default - the exact v0.2.0 chain, bit-identical) /
-    // 8x / 16x. Latched at prepare() with exactly the same contract as
-    // `lookahead`: the setter stores the value, the engine reads it only
-    // inside prepare(), and a change takes effect at the next HOST-DRIVEN
-    // prepareToPlay() (session reload, sample-rate/buffer-size change,
-    // plugin re-enable) - there is deliberately no async re-prepare
-    // machinery in this release (see docs/manual.md). Not intended for
-    // automation. The engine internally caps the effective factor at high
-    // base rates (8x max at >= 96 kHz, 4x max at >= 176.4 kHz); the
-    // parameter keeps its stored value.
+    // 8x / 16x. Read by the engine inside prepare() only, like `lookahead`;
+    // the processor re-prepares on the message thread when it changes (see
+    // ApotheosisAudioProcessor::handleAsyncUpdate()). Not automatable. The
+    // engine caps the effective factor at high base rates (8x max at
+    // >= 96 kHz, 4x max at >= 176.4 kHz); the parameter keeps its value.
     inline constexpr auto oversampling = "oversampling";
 
     // OS Filter: Minimum Phase (default - polyphase allpass IIR halfband,
     // the v0.2.0 filter class, lowest latency) / Linear Phase (FIR
     // equiripple halfband - null-test/mastering-stack friendly, higher
-    // latency, pre-ringing). Same prepare()-latch contract as
-    // `oversampling` above.
+    // latency, pre-ringing). Same contract as `oversampling` above.
     inline constexpr auto osPhase = "osPhase";
 
     // True Peak Guard (default On): selects the detector of the base-rate

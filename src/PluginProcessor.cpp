@@ -113,9 +113,18 @@ ApotheosisAudioProcessor::ApotheosisAudioProcessor()
     // preset > the ParameterLayout defaults apvts was just constructed
     // with above (see PresetManager::applyStartupDefault()'s docs).
     presetManager.applyStartupDefault();
+
+    for (const auto* id : { ParamIDs::lookahead, ParamIDs::oversampling, ParamIDs::osPhase })
+        apvts.addParameterListener (id, this);
 }
 
-ApotheosisAudioProcessor::~ApotheosisAudioProcessor() = default;
+ApotheosisAudioProcessor::~ApotheosisAudioProcessor()
+{
+    for (const auto* id : { ParamIDs::lookahead, ParamIDs::oversampling, ParamIDs::osPhase })
+        apvts.removeParameterListener (id, this);
+
+    cancelPendingUpdate();
+}
 
 //==============================================================================
 juce::AudioProcessorValueTreeState::ParameterLayout ApotheosisAudioProcessor::createParameterLayout()
@@ -176,6 +185,58 @@ void ApotheosisAudioProcessor::changeProgramName (int, const juce::String&)
 //==============================================================================
 void ApotheosisAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
+    const juce::ScopedLock lock (prepareLock);
+    preparedSampleRate = sampleRate;
+    preparedBlockSize = samplesPerBlock;
+    prepareEngine();
+}
+
+void ApotheosisAudioProcessor::parameterChanged (const juce::String&, float)
+{
+    triggerAsyncUpdate();
+}
+
+bool ApotheosisAudioProcessor::setupParametersChanged() const noexcept
+{
+    return ! juce::exactlyEqual (lookaheadMs->load (std::memory_order_relaxed), preparedLookaheadMs)
+           || static_cast<int> (oversamplingChoice->load (std::memory_order_relaxed)) != preparedOversampling
+           || static_cast<int> (osPhaseChoice->load (std::memory_order_relaxed)) != preparedOsPhase;
+}
+
+void ApotheosisAudioProcessor::handleAsyncUpdate()
+{
+    const auto needsPrepare = [this]
+    {
+        const juce::ScopedLock lock (prepareLock);
+        return preparedSampleRate > 0.0 && setupParametersChanged();
+    };
+
+    if (! needsPrepare())
+        return;
+
+    // suspendProcessing() takes the callback lock, so no block is running
+    // once it returns; the wrappers output silence until it is lifted. It is
+    // called without prepareLock held, so the two locks never nest here.
+    const auto wasSuspended = isSuspended();
+    suspendProcessing (true);
+
+    if (needsPrepare())
+    {
+        const juce::ScopedLock lock (prepareLock);
+        prepareEngine();
+    }
+
+    suspendProcessing (wasSuspended);
+}
+
+void ApotheosisAudioProcessor::prepareEngine()
+{
+    const auto sampleRate = preparedSampleRate;
+    const auto samplesPerBlock = preparedBlockSize;
+    preparedLookaheadMs = lookaheadMs->load (std::memory_order_relaxed);
+    preparedOversampling = static_cast<int> (oversamplingChoice->load (std::memory_order_relaxed));
+    preparedOsPhase = static_cast<int> (osPhaseChoice->load (std::memory_order_relaxed));
+
     juce::dsp::ProcessSpec spec;
     spec.sampleRate = sampleRate;
     spec.maximumBlockSize = static_cast<juce::uint32> (samplesPerBlock);
@@ -190,7 +251,7 @@ void ApotheosisAudioProcessor::prepareToPlay (double sampleRate, int samplesPerB
     engine.setInputGainDb (inputGainDb->load (std::memory_order_relaxed));
     engine.setCeilingDb (ceilingDb->load (std::memory_order_relaxed));
     engine.setReleaseMs (releaseMs->load (std::memory_order_relaxed));
-    engine.setLookaheadMs (lookaheadMs->load (std::memory_order_relaxed));
+    engine.setLookaheadMs (preparedLookaheadMs);
     engine.setReleaseCurve (static_cast<int> (releaseCurveChoice->load (std::memory_order_relaxed)));
     engine.setDitherMode (static_cast<int> (ditherChoice->load (std::memory_order_relaxed)));
     engine.setClipMixPercent (clipMixPercent->load (std::memory_order_relaxed));
@@ -199,15 +260,11 @@ void ApotheosisAudioProcessor::prepareToPlay (double sampleRate, int samplesPerB
     engine.setStereoLinkPercent (stereoLinkPercent->load (std::memory_order_relaxed));
     engine.setDitherShape (static_cast<int> (ditherShapeChoice->load (std::memory_order_relaxed)));
 
-    // v0.4.0: Oversampling/OS Filter are prepare-latched with exactly
-    // Lookahead's contract (seeded here, read by engine.prepare(), never
-    // re-applied per block) - deliberately no async re-prepare machinery in
-    // this release, so a change takes effect at the next host-driven
-    // prepareToPlay() only (see ParameterIds.h::oversampling). The
-    // remaining v0.4.0 controls are live and also pushed per block below.
+    // Lookahead, Oversampling and OS Filter are read only here; see
+    // handleAsyncUpdate() for changes made while prepared.
     engine.setLimitStyle (static_cast<int> (limitStyleChoice->load (std::memory_order_relaxed)));
-    engine.setOversamplingFactor (static_cast<int> (oversamplingChoice->load (std::memory_order_relaxed)));
-    engine.setOsPhase (static_cast<int> (osPhaseChoice->load (std::memory_order_relaxed)));
+    engine.setOversamplingFactor (preparedOversampling);
+    engine.setOsPhase (preparedOsPhase);
     engine.setTpGuard (tpGuardEnabled->load (std::memory_order_relaxed) >= 0.5f);
     engine.setNoiseShaping (static_cast<int> (noiseShapingChoice->load (std::memory_order_relaxed)));
     engine.setDeltaListen (deltaListenEnabled->load (std::memory_order_relaxed) >= 0.5f);
@@ -228,6 +285,8 @@ void ApotheosisAudioProcessor::prepareToPlay (double sampleRate, int samplesPerB
 
 void ApotheosisAudioProcessor::releaseResources()
 {
+    const juce::ScopedLock lock (prepareLock);
+    preparedSampleRate = 0.0;
 }
 
 void ApotheosisAudioProcessor::reset()
@@ -338,9 +397,8 @@ void ApotheosisAudioProcessor::pushLiveParameters() noexcept
     // InputGain/Ceiling/Release/ReleaseCurve/Dither/ClipMix/Attack/Auto
     // Release/Stereo Link/Dither Shape are all cheap to update every block
     // (smoothed internally where audible, no allocation either way).
-    // Lookahead is deliberately NOT re-applied here - see
-    // TruePeakLimiterEngine::setLookaheadMs() and prepareToPlay() above;
-    // changing it takes effect only on the next prepare() cycle.
+    // Lookahead, Oversampling and OS Filter are not pushed here: they need a
+    // re-prepare (handleAsyncUpdate()).
     engine.setInputGainDb (inputGainDb->load (std::memory_order_relaxed));
     engine.setCeilingDb (ceilingDb->load (std::memory_order_relaxed));
     engine.setReleaseMs (releaseMs->load (std::memory_order_relaxed));
@@ -352,9 +410,6 @@ void ApotheosisAudioProcessor::pushLiveParameters() noexcept
     engine.setStereoLinkPercent (stereoLinkPercent->load (std::memory_order_relaxed));
     engine.setDitherShape (static_cast<int> (ditherShapeChoice->load (std::memory_order_relaxed)));
 
-    // v0.4.0 live controls. Oversampling/OS Filter are deliberately NOT
-    // re-applied here - they are prepare-latched, exactly like Lookahead
-    // (see prepareToPlay() above and ParameterIds.h::oversampling).
     engine.setLimitStyle (static_cast<int> (limitStyleChoice->load (std::memory_order_relaxed)));
     engine.setTpGuard (tpGuardEnabled->load (std::memory_order_relaxed) >= 0.5f);
     engine.setNoiseShaping (static_cast<int> (noiseShapingChoice->load (std::memory_order_relaxed)));

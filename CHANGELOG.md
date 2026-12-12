@@ -30,6 +30,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   moving). Not a sound change for active processing.
 - **Non-finite values in a saved state load as the parameter default.** A `nan` Ceiling previously
   reached the engine. Not a sound change for valid sessions.
+- **Lookahead, Oversampling and OS Filter take effect immediately.** Before, a change (including
+  preset recall) did nothing until the host re-prepared the plugin. The engine now re-prepares
+  itself and reports the new latency, with a short silence and a meter reset. The three parameters
+  are no longer offered for automation. **Sound change** at non-default settings changed while
+  running.
 - **Huge finite input samples no longer poison the filters** (input is bounded at +120 dBFS). Not a
   sound change for real signals.
 
