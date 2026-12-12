@@ -167,15 +167,11 @@ void TruePeakLimiterEngine::prepare (const juce::dsp::ProcessSpec& spec)
     lookaheadSamplesBase = juce::jmax (0, juce::roundToInt (lastLookaheadMs * 0.001 * sampleRate));
     lookaheadSamplesOS = lookaheadSamplesBase * oversamplingFactor;
 
-    // F2 (v0.4.0): the true-peak-guard alignment delay is a constant per
-    // rate-policy tier (+6 base samples below 176.4 kHz, +0 at/above - see
-    // TruePeakInterpolator) and is ALWAYS part of the path and the
-    // reported latency, whether or not tpGuard is engaged.
-    guardDelaySamples = TruePeakInterpolator::guardDelaySamplesForSampleRate (sampleRate);
-    guardDetector.prepare (sampleRate);
+    // The output ceiling stage's lookahead is constant per sample rate and
+    // always part of the path and the reported latency, in either mode.
+    guardDelaySamples = OutputCeilingLimiter::delaySamplesForSampleRate (sampleRate);
+    outputLimiter.prepare (sampleRate);
     meterDetector.prepare (sampleRate);
-    guardReleaseCoeff = std::exp (-1.0 / (0.005 * sampleRate)); // 5 ms release
-    guardWasEnabled = false;
 
     // F6 (v0.4.0): dry Delta reference scratch (base rate) + the 10 ms
     // output crossfade step + the Unity Gain monitor trim smoother.
@@ -347,10 +343,9 @@ void TruePeakLimiterEngine::reset()
 
     styleTickCountdown = styleTickIntervalOsSamples;
 
-    guardDetector.reset();
+    outputLimiter.reset();
     meterDetector.reset();
-    guardDelayWritePos = 0;
-    guardWasEnabled = false;
+    dryDelayWritePos = 0;
 
     // F6: dry Delta reference state - the crossfade snaps to its target
     // (reset() is not an audible transition) and the trim smoother
@@ -358,7 +353,7 @@ void TruePeakLimiterEngine::reset()
     if (dryOversampler != nullptr)
         dryOversampler->reset();
 
-    for (auto& channelRing : dryGuardDelayRing)
+    for (auto& channelRing : dryDelayRing)
         for (auto& sample : channelRing)
             sample = 0.0f;
 
@@ -369,14 +364,6 @@ void TruePeakLimiterEngine::reset()
                                  ? juce::Decibels::decibelsToGain (-lastInputGainDb)
                                  : 1.0f;
     monitorTrimSmoothed.setCurrentAndTargetValue (trimTarget);
-
-    for (int channel = 0; channel < maxChannels; ++channel)
-    {
-        guardGainState[channel] = 1.0;
-
-        for (auto& sample : guardDelayRing[channel])
-            sample = 0.0f;
-    }
 
     for (auto& filter : kWeightShelf)
         filter.reset();
@@ -627,9 +614,16 @@ void TruePeakLimiterEngine::processChunk (juce::dsp::AudioBlock<float>& block)
         inputLevelDbAtomic.store (juce::Decibels::gainToDecibels (inputPeakLinear, -100.0f), std::memory_order_relaxed);
     }
 
+    // Ceiling is applied per sample while it is ramping, so automation sounds
+    // the same at every host block size. Two copies of the ramp are walked: one
+    // by the oversampled stage, one by the output ceiling stage.
+    const auto ceilingIsRamping = ceilingSmoothed.isSmoothing();
+    auto ceilingRamp = ceilingSmoothed;
+    auto outputCeilingRamp = ceilingSmoothed;
     const auto ceilingDb = ceilingSmoothed.skip (static_cast<int> (numSamples));
-    const auto ceilingLinear = juce::Decibels::decibelsToGain (ceilingDb);
-    const auto internalTargetLinear = ceilingLinear * juce::Decibels::decibelsToGain (-headroomMarginDb);
+    auto ceilingLinear = juce::Decibels::decibelsToGain (ceilingDb);
+    const auto headroomGain = juce::Decibels::decibelsToGain (-headroomMarginDb);
+    auto internalTargetLinear = ceilingLinear * headroomGain;
     const auto clipMixAmount = clipMixSmoothed.skip (static_cast<int> (numSamples));
     // The tanh soft-clip path generates new high-frequency harmonic content
     // (unlike the plain gain-reduction path, which is linear), so the
@@ -637,8 +631,8 @@ void TruePeakLimiterEngine::processChunk (juce::dsp::AudioBlock<float>& block)
     // more margin than headroomMarginDb alone provides. Scaled by
     // clipMixAmount so a Clip Mix of 0% is completely unaffected (and stays
     // bit-identical to the pure limiter path - see DspFeatureTests.cpp).
-    const auto clipTargetLinear = internalTargetLinear
-                                   * juce::Decibels::decibelsToGain (-clipExtraHeadroomDb * clipMixAmount);
+    const auto clipHeadroomGain = juce::Decibels::decibelsToGain (-clipExtraHeadroomDb * clipMixAmount);
+    auto clipTargetLinear = internalTargetLinear * clipHeadroomGain;
 
     // Stereo Link (v0.2.0): 1.0 = fully max-linked across channels (v1's
     // only behaviour, and the default), 0.0 = each channel detects fully
@@ -815,6 +809,13 @@ void TruePeakLimiterEngine::processChunk (juce::dsp::AudioBlock<float>& block)
         // Pass 1: per-channel peak and the max-linked peak across channels -
         // unchanged detection math from v1, just also retaining the
         // per-channel values for Stereo Link's crossfade below.
+        if (ceilingIsRamping && i % static_cast<size_t> (oversamplingFactor) == 0)
+        {
+            ceilingLinear = juce::Decibels::decibelsToGain (ceilingRamp.getNextValue());
+            internalTargetLinear = ceilingLinear * headroomGain;
+            clipTargetLinear = internalTargetLinear * clipHeadroomGain;
+        }
+
         float linkedPeak = 0.0f;
 
         for (size_t channel = 0; channel < numChannels; ++channel)
@@ -1056,91 +1057,49 @@ void TruePeakLimiterEngine::processChunk (juce::dsp::AudioBlock<float>& block)
     }
 
     //==================================================================
-    // F2 (v0.4.0): true-peak-guard alignment delay + optional correction.
-    // The per-rate constant delay (see prepare()) is ALWAYS in the path -
-    // a pure integer delay when the guard is Off - so toggling/automating
-    // tpGuard can never change the reported latency. When On, a
-    // BS.1770-4-compliant 4x detector runs on the pre-delay output; while
-    // its measured true peak exceeds the (nominal, user-facing) Ceiling
-    // the delayed output is ducked by exactly the excess - instantaneous
-    // attack via min(), 5 ms exponential release toward unity, only for
-    // the duration of the over. The detector's group delay (5.875 base
-    // samples) is what the 6-sample alignment delay compensates: the
-    // correction gain computed from the detector's reading of the peak
-    // region multiplies the delayed samples of that same region.
+    // Output ceiling stage (see OutputCeilingLimiter.h): the oversampled
+    // clamp above runs before the decimator, whose overshoot would otherwise
+    // leave the plugin above Ceiling. True Peak Guard selects the detector:
+    // On limits true peak, Off limits sample peak.
     //==================================================================
+    for (size_t i = 0; i < numSamples; ++i)
     {
-        const auto guardOn = tpGuardEnabled;
+        const auto outputCeiling = ceilingIsRamping
+                                       ? juce::Decibels::decibelsToGain (outputCeilingRamp.getNextValue())
+                                       : ceilingLinear;
+        float frame[maxChannels] = { 0.0f, 0.0f };
 
-        if (guardOn && ! guardWasEnabled)
+        for (size_t channel = 0; channel < numChannels; ++channel)
+            frame[channel] = block.getChannelPointer (channel)[i];
+
+#if APOTHEOSIS_TESTING
+        // Golden fixtures pin the stages above, so they bypass the limiting
+        // here and keep only its delay.
+        const auto stageCeiling = bypassOutputLimiterForTests ? 1.0e9f : outputCeiling;
+#else
+        const auto stageCeiling = outputCeiling;
+#endif
+
+        outputLimiter.processFrame (frame, static_cast<int> (numChannels), stageCeiling, stereoLinkAmount, tpGuardEnabled);
+
+        for (size_t channel = 0; channel < numChannels; ++channel)
         {
-            // Rising edge (block boundary): fresh detector state, unity
-            // gain - the delay ring itself is always kept warm below.
-            guardDetector.reset();
+            block.getChannelPointer (channel)[i] = frame[channel];
 
-            for (auto& gainState : guardGainState)
-                gainState = 1.0;
-        }
-
-        guardWasEnabled = guardOn;
-
-        if (guardDelaySamples > 0 || guardOn)
-        {
-            for (size_t i = 0; i < numSamples; ++i)
+            // F6: the dry Delta reference passes an identical pure delay so
+            // wet - dry stays sample-aligned.
+            if (deltaActive)
             {
-                for (size_t channel = 0; channel < numChannels; ++channel)
-                {
-                    const auto ch = static_cast<int> (channel);
-                    auto* data = block.getChannelPointer (channel);
-                    const auto incoming = data[i];
-
-                    auto outputSample = incoming;
-
-                    if (guardDelaySamples > 0)
-                    {
-                        const auto readPos = (guardDelayWritePos - guardDelaySamples + guardDelayCapacity) % guardDelayCapacity;
-                        outputSample = guardDelayRing[ch][readPos];
-                        guardDelayRing[ch][guardDelayWritePos] = incoming;
-
-                        // F6: the dry Delta reference passes an identical
-                        // pure delay so wet - dry stays sample-aligned
-                        // (the guard's CORRECTION is wet-only by design).
-                        if (deltaActive)
-                        {
-                            auto* dryData = dryBaseScratch.getWritePointer (ch);
-                            const auto dryIncoming = dryData[i];
-                            dryData[i] = dryGuardDelayRing[ch][readPos];
-                            dryGuardDelayRing[ch][guardDelayWritePos] = dryIncoming;
-                        }
-                    }
-
-                    if (guardOn)
-                    {
-                        const auto measuredTruePeak = guardDetector.processSample (ch, incoming);
-                        auto& guardGain = guardGainState[ch];
-
-                        // 5 ms release toward unity...
-                        guardGain = 1.0 + (guardGain - 1.0) * guardReleaseCoeff;
-
-                        // ...then instantaneous attack to exactly the
-                        // measured excess (never deeper).
-                        if (measuredTruePeak > ceilingLinear)
-                            guardGain = juce::jmin (guardGain,
-                                                    static_cast<double> (ceilingLinear) / static_cast<double> (measuredTruePeak));
-
-                        outputSample = static_cast<float> (static_cast<double> (outputSample) * guardGain);
-                    }
-
-                    data[i] = outputSample;
-                }
-
-                if (guardDelaySamples > 0)
-                    guardDelayWritePos = (guardDelayWritePos + 1) % guardDelayCapacity;
-
-                if (guardOn)
-                    guardDetector.advanceWritePosition();
+                const auto ch = static_cast<int> (channel);
+                auto* dryData = dryBaseScratch.getWritePointer (ch);
+                const auto readPos = (dryDelayWritePos - guardDelaySamples + dryDelayCapacity) % dryDelayCapacity;
+                const auto dryIncoming = dryData[i];
+                dryData[i] = dryDelayRing[ch][readPos];
+                dryDelayRing[ch][dryDelayWritePos] = dryIncoming;
             }
         }
+
+        dryDelayWritePos = (dryDelayWritePos + 1) % dryDelayCapacity;
     }
 
     //==================================================================

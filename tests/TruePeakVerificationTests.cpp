@@ -700,7 +700,7 @@ TEST_CASE ("T10: reported latency equals the measured impulse-peak index for all
 
                 // And the reported total is exactly lookahead + oversampler
                 // round-trip + the per-rate guard-delay constant.
-                const auto guardDelay = TruePeakInterpolator::guardDelaySamplesForSampleRate (sampleRate);
+                const auto guardDelay = OutputCeilingLimiter::delaySamplesForSampleRate (sampleRate);
                 const auto lookaheadSamples = juce::roundToInt (5.0 * 0.001 * sampleRate); // default 5 ms
                 CHECK (reportedLatency >= lookaheadSamples + guardDelay);
                 CHECK (engine.getTpGuardDelaySamples() == guardDelay);
@@ -754,4 +754,119 @@ TEST_CASE ("Oversampling CPU benchmark per factor/phase", "[.os-benchmark]")
     }
 
     SUCCEED();
+}
+
+//==============================================================================
+// MEASUREMENT PROBE (temporary): default path (guard off) over hot programme.
+//==============================================================================
+
+//==============================================================================
+// The Ceiling on hostile programme (issue #53, APOTHEOSIS-02/-04): clipped and
+// noise-like material makes the decimator overshoot by several dB, so the
+// guarantee has to hold on the base-rate output.
+//==============================================================================
+
+namespace
+{
+    juce::AudioBuffer<float> renderHostile (int signal, double rate, float inputGainDb, float clipMix, bool guardOn)
+    {
+        constexpr int blockSize = 512;
+        constexpr int numSamples = blockSize * 90;
+
+        TruePeakLimiterEngine engine;
+        engine.setInputGainDb (inputGainDb);
+        engine.setCeilingDb (-1.0f);
+        engine.setClipMixPercent (clipMix);
+        engine.setTpGuard (guardOn);
+        engine.prepare ({ rate, static_cast<juce::uint32> (blockSize), 2 });
+
+        juce::AudioBuffer<float> buffer (2, numSamples);
+        juce::Random random (42);
+
+        for (int n = 0; n < numSamples; ++n)
+        {
+            const auto sine = [n, rate] (double f) { return std::sin (juce::MathConstants<double>::twoPi * f * n / rate); };
+            double value = 0.0;
+
+            switch (signal)
+            {
+                case 0: value = random.nextFloat() * 2.0f - 1.0f; break;
+                case 1: value = sine (997.0) >= 0.0 ? 0.9 : -0.9; break;
+                case 2: value = sine (rate / 4.0 + 1.0); break;
+                case 3: value = 0.5 * sine (60.0) + 0.5 * sine (5000.0); break;
+                default: value = (n % 4800) < 96 ? (random.nextFloat() * 2.0f - 1.0f) : 0.1 * sine (110.0); break;
+            }
+
+            buffer.setSample (0, n, static_cast<float> (value));
+            buffer.setSample (1, n, static_cast<float> (value));
+        }
+
+        juce::dsp::AudioBlock<float> whole (buffer);
+
+        for (int start = 0; start < numSamples; start += blockSize)
+        {
+            auto chunk = whole.getSubBlock (static_cast<size_t> (start), static_cast<size_t> (blockSize));
+            engine.process (chunk);
+        }
+
+        return buffer;
+    }
+}
+
+TEST_CASE ("The output stays at the Ceiling on hostile programme: true peak with the guard on, sample peak with it off",
+           "[truepeak][tpguard][ceiling]")
+{
+    constexpr double ceilingDb = -1.0;
+
+    for (const double rate : { 44100.0, 48000.0 })
+        for (const float inputGain : { 4.0f, 24.0f })
+            for (const float clipMix : { 0.0f, 100.0f })
+                for (int signal = 0; signal < 5; ++signal)
+                {
+                    CAPTURE (rate, inputGain, clipMix, signal);
+
+                    const auto guarded = renderHostile (signal, rate, inputGain, clipMix, true);
+                    CHECK (toDb (complianceMeter4x (guarded, 8192)) <= ceilingDb + 0.05);
+                    CHECK (toDb (TestHelpers::peakAbsolute (guarded)) <= ceilingDb + 0.001);
+
+                    const auto unguarded = renderHostile (signal, rate, inputGain, clipMix, false);
+                    CHECK (toDb (TestHelpers::peakAbsolute (unguarded)) <= ceilingDb + 0.001);
+                }
+}
+
+TEST_CASE ("Ceiling automation renders the same at small and large block sizes", "[truepeak][ceiling][automation]")
+{
+    constexpr double sampleRate = 48000.0;
+    constexpr int numSamples = 8192;
+
+    const auto render = [] (int blockSize)
+    {
+        TruePeakLimiterEngine engine;
+        engine.setCeilingDb (0.0f);
+        engine.prepare ({ sampleRate, static_cast<juce::uint32> (blockSize), 2 });
+        engine.setCeilingDb (-12.0f); // ramps from the first processed sample
+
+        juce::AudioBuffer<float> buffer (2, numSamples);
+        TestHelpers::fillWithSine (buffer, sampleRate, 997.0, 1.0f);
+
+        juce::dsp::AudioBlock<float> whole (buffer);
+
+        for (int start = 0; start < numSamples; start += blockSize)
+        {
+            auto chunk = whole.getSubBlock (static_cast<size_t> (start), static_cast<size_t> (blockSize));
+            engine.process (chunk);
+        }
+
+        return buffer;
+    };
+
+    const auto small = render (64);
+    const auto large = render (4096);
+    auto worst = 0.0f;
+
+    for (int channel = 0; channel < 2; ++channel)
+        for (int sample = 0; sample < numSamples; ++sample)
+            worst = std::max (worst, std::abs (small.getSample (channel, sample) - large.getSample (channel, sample)));
+
+    CHECK (worst <= 1.0e-4f);
 }

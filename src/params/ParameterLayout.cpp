@@ -181,13 +181,13 @@ namespace tbst
             juce::StringArray { "Minimum Phase", "Linear Phase" },
             0));
 
-        // True Peak Guard: opt-in measured-true-peak output correction,
-        // default Off. Latency-invariant by design (its alignment delay is
-        // always in the path), so it is safe to automate.
+        // True Peak Guard: detector of the output ceiling stage. On (default)
+        // holds true peak at the Ceiling, Off holds sample peak only. Latency
+        // is the same either way, so it is safe to automate.
         layout.add (std::make_unique<juce::AudioParameterBool> (
             juce::ParameterID { ParamIDs::tpGuard, 1 },
             "True Peak Guard",
-            false));
+            true));
 
         // Noise Shaping: Legacy (default index 0, the untouched v0.2.0
         // dither code - bit-identical) / Weighted (psychoacoustic 9th-order

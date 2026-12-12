@@ -209,11 +209,11 @@ TEST_CASE ("v0.4.0 parameters: IDs resolve, defaults are neutral, ranges/choices
         CHECK (param->choices[1] == "Linear Phase");
     }
 
-    SECTION ("True Peak Guard: bool, default Off")
+    SECTION ("True Peak Guard: bool, default On")
     {
         auto* param = dynamic_cast<juce::AudioParameterBool*> (apvts.getParameter (ParamIDs::tpGuard));
         REQUIRE (param != nullptr);
-        CHECK (param->get() == false);
+        CHECK (param->get() == true);
     }
 
     SECTION ("Noise Shaping: default Legacy (bit-identical v0.2.0 dither), two choices")

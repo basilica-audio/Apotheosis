@@ -4,6 +4,7 @@
 #include "GatedLoudnessMeter.h"
 #include "PsychoacousticDither.h"
 #include "TruePeakInterpolator.h"
+#include "OutputCeilingLimiter.h"
 
 #include <juce_dsp/juce_dsp.h>
 
@@ -196,15 +197,13 @@ public:
 
     // Total reported latency in samples, valid after prepare() has run:
     // Lookahead (converted to samples at the prepared sample rate) plus the
-    // oversampler's own round-trip latency plus the per-rate true-peak-guard
-    // alignment delay (v0.4.0 - a CONSTANT per rate-policy tier: +6 base
-    // samples below 176.4 kHz, +0 at/above; see TruePeakInterpolator).
+    // oversampler's own round-trip latency plus the output ceiling stage's
+    // lookahead (see OutputCeilingLimiter::delaySamplesForSampleRate).
     int getLatencySamples() const noexcept { return totalLatencySamples; }
 
-    // The true-peak-guard alignment delay portion of getLatencySamples(),
-    // valid after prepare(). Always in the signal path (a pure integer
-    // delay when the guard is Off) so that automating tpGuard can never
-    // change the reported latency - see ParameterIds.h::tpGuard.
+    // The output ceiling stage's portion of getLatencySamples(), valid after
+    // prepare(). Always in the signal path, with True Peak Guard On or Off,
+    // so automating the guard can never change the reported latency.
     int getTpGuardDelaySamples() const noexcept { return guardDelaySamples; }
 
 #if APOTHEOSIS_TESTING
@@ -215,6 +214,7 @@ public:
     // oversampled-domain post-gain peak the proof is stated in. Compiled
     // into the Tests binary only.
     bool bypassCeilingClampForTests = false;
+    bool bypassOutputLimiterForTests = false;
     float lastOsDomainPeakForTests = 0.0f;
 
     // Test-only determinism hook, compiled into the Tests binary only
@@ -465,7 +465,7 @@ private:
     LimitStyle limitStyle = LimitStyle::classic;
     int lastOversamplingChoiceIndex = 0; // 0 = 4x (v0.2.0 chain), 1 = 8x, 2 = 16x
     int lastOsPhaseIndex = 0; // 0 = Minimum Phase (v0.2.0 filter class), 1 = Linear Phase
-    bool tpGuardEnabled = false;
+    bool tpGuardEnabled = false; // the processor pushes the parameter (default On)
     NoiseShapingMode noiseShapingMode = NoiseShapingMode::legacy;
     bool deltaListenEnabled = false;
     bool unityGainMonitorEnabled = false;
@@ -510,33 +510,16 @@ private:
     double styleTickAvgCoeff = 0.0;
 
     //==================================================================
-    // F2 (v0.4.0): true-peak guard + measured true-peak metering.
+    // Output ceiling stage + measured true-peak metering.
     //==================================================================
 
-    // Detector feeding the tpGuard correction (runs on the pre-delay
-    // output) and the one feeding the reported dBTP metering (runs on the
-    // final output, after dither) - two independent instances because they
-    // observe different points of the chain.
-    TruePeakInterpolator guardDetector;
-    TruePeakInterpolator meterDetector;
-
-    // The always-in-path alignment delay (base rate). Constant per
-    // rate-policy tier - see TruePeakInterpolator::
-    // guardDelaySamplesForSampleRate() - so capacity 8 covers the maximum
-    // (6) with ring-arithmetic headroom.
-    static constexpr int guardDelayCapacity = 8;
+    // Final base-rate limiter and its lookahead in samples.
+    OutputCeilingLimiter outputLimiter;
     int guardDelaySamples = 0;
-    float guardDelayRing[maxChannels][guardDelayCapacity] = {};
-    int guardDelayWritePos = 0;
 
-    // Guard correction state: per-channel micro-duck gain (1 = no
-    // correction), instantaneous attack (a min() against the exact excess),
-    // 5 ms exponential release toward unity - Oxford AUTO COMP lineage,
-    // "by the minimum amount required, and only for the duration of the
-    // error".
-    double guardGainState[maxChannels] = { 1.0, 1.0 };
-    double guardReleaseCoeff = 0.0;
-    bool guardWasEnabled = false;
+    // Feeds the reported dBTP metering (runs on the final output, after
+    // dither).
+    TruePeakInterpolator meterDetector;
 
     //==================================================================
     // F6 (v0.4.0): audition tools - Delta listen + Unity Gain monitor.
@@ -551,14 +534,16 @@ private:
     // with the SAME lookahead-delayed dry samples the wet path multiplies
     // (delayPushAndRead()'s return value), then down-sampled into
     // dryBaseScratch. The dry signal additionally passes its own copy of
-    // the per-rate guard alignment delay (pure delay - the guard's
+    // the output stage's delay (pure delay - that stage's
     // correction itself is deliberately part of "processed", so Delta
-    // reveals what limiting INCLUDING the TP guard removes). Only runs
+    // reveals what limiting INCLUDING the output stage removes). Only runs
     // while Delta is engaged or its crossfade is still settling - zero
     // cost at the default.
     std::unique_ptr<juce::dsp::Oversampling<float>> dryOversampler;
     juce::AudioBuffer<float> dryBaseScratch;
-    float dryGuardDelayRing[maxChannels][guardDelayCapacity] = {};
+    static constexpr int dryDelayCapacity = OutputCeilingLimiter::maxDelaySamples + 1;
+    float dryDelayRing[maxChannels][dryDelayCapacity] = {};
+    int dryDelayWritePos = 0;
     bool dryPathWasActive = false;
 
     // 10 ms linear output crossfade between the normal output and the

@@ -210,7 +210,9 @@ TEST_CASE ("T15: v2 state (eleven parameters, no v0.4.0 IDs) loads with every ne
     CHECK (plainValueOf (processor, ParamIDs::limitStyle) == Catch::Approx (0.0f).margin (1e-3)); // Classic
     CHECK (plainValueOf (processor, ParamIDs::oversampling) == Catch::Approx (0.0f).margin (1e-3)); // 4x
     CHECK (plainValueOf (processor, ParamIDs::osPhase) == Catch::Approx (0.0f).margin (1e-3)); // Minimum Phase
-    CHECK (plainValueOf (processor, ParamIDs::tpGuard) == Catch::Approx (0.0f).margin (1e-3)); // Off
+    // True Peak Guard is the exception: a state that predates it gets On, so
+    // old sessions are held at the Ceiling too.
+    CHECK (plainValueOf (processor, ParamIDs::tpGuard) == Catch::Approx (1.0f).margin (1e-3)); // On
     CHECK (plainValueOf (processor, ParamIDs::noiseShaping) == Catch::Approx (0.0f).margin (1e-3)); // Legacy
     CHECK (plainValueOf (processor, ParamIDs::deltaListen) == Catch::Approx (0.0f).margin (1e-3)); // Off
     CHECK (plainValueOf (processor, ParamIDs::unityGainMonitor) == Catch::Approx (0.0f).margin (1e-3)); // Off
@@ -279,7 +281,8 @@ TEST_CASE ("T15: the original v1 fixture still loads (regression of Guarantee 7 
     {
         auto* param = processor.apvts.getParameter (id);
         REQUIRE (param != nullptr);
-        param->setValueNotifyingHost (1.0f);
+        // Move away from the default: On is the default for the guard only.
+        param->setValueNotifyingHost (juce::String (id) == ParamIDs::tpGuard ? 0.0f : 1.0f);
     }
 
     const auto v1Xml = makeV1StateXml (6.0f, -3.0f, 120.0f, 8.0f, 1.0f, 1.0f, 25.0f);
@@ -292,5 +295,6 @@ TEST_CASE ("T15: the original v1 fixture still loads (regression of Guarantee 7 
 
     for (const auto* id : { ParamIDs::limitStyle, ParamIDs::oversampling, ParamIDs::osPhase, ParamIDs::tpGuard,
                             ParamIDs::noiseShaping, ParamIDs::deltaListen, ParamIDs::unityGainMonitor })
-        CHECK (plainValueOf (processor, id) == Catch::Approx (0.0f).margin (1e-3));
+        CHECK (plainValueOf (processor, id)
+               == Catch::Approx (juce::String (id) == ParamIDs::tpGuard ? 1.0f : 0.0f).margin (1e-3));
 }

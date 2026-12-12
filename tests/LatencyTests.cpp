@@ -52,15 +52,12 @@ TEST_CASE ("Latency equals lookaheadSamples + detectionLatency + guard delay for
 
     const auto expectedLookaheadSamples = juce::roundToInt (lookaheadMs * 0.001 * sampleRate);
 
-    // v0.4.0 (sanctioned edit, brief section 6 acceptance gate #2): the
-    // true-peak-guard alignment delay joined the reported total - a
-    // CONSTANT per rate-policy tier (+6 base samples below 176.4 kHz, +0
-    // at/above; brief section 3.2's table, NOT fs-scaled), always in the
-    // path so that automating tpGuard can never change host PDC.
-    const auto guardDelay = TruePeakInterpolator::guardDelaySamplesForSampleRate (sampleRate);
+    // The output ceiling stage's lookahead is part of the reported total: a
+    // constant per rate tier, in the path with True Peak Guard on or off.
+    const auto guardDelay = OutputCeilingLimiter::delaySamplesForSampleRate (sampleRate);
     const auto expectedTotal = expectedLookaheadSamples + detectionLatency + guardDelay;
 
-    CHECK (guardDelay == 6);
+    CHECK (guardDelay == 25);
     CHECK (engine.getLatencySamples() == expectedTotal);
 }
 

@@ -12,7 +12,7 @@
 <!-- ==BEGIN BODY== (plugin engineer: replace this block with What it is / Features / Signal flow / Roadmap) -->
 ## What it is
 
-Apotheosis is a lookahead brickwall **true-peak limiter** for the master bus, built on JUCE 8. It is the final gate before export: input gain drives an oversampled true-peak detector, a lookahead delay makes the resulting gain reduction instantaneous (no attack transient) rather than reactive, and a smooth release relaxes it back once the peak has passed. The output's true (inter-sample) peak never exceeds the Ceiling.
+Apotheosis is a lookahead brickwall **true-peak limiter** for the master bus, built on JUCE 8. It is the final gate before export: input gain drives an oversampled true-peak detector, a lookahead delay makes the resulting gain reduction instantaneous (no attack transient) rather than reactive, and a smooth release relaxes it back once the peak has passed. With True Peak Guard on (the default), a BS.1770-4 4x meter reads at or below the Ceiling.
 
 ## Features
 
@@ -27,7 +27,7 @@ Apotheosis is a lookahead brickwall **true-peak limiter** for the master bus, bu
 - **Clip Mix** - 0-100% blend between the transparent limiter path and an alternate tanh soft-clip "clipper" character, both backed by the same never-exceed-ceiling guarantee
 - **Style** - Classic (default) / Transparent / Punchy / Bus / Safe; the four non-Classic styles replace the rectangular gain envelope with an FIR-smoothed one and split Release into two concurrent followers, making zero overshoot a structural property of the algorithm rather than something a clamp catches afterwards
 - **Oversampling** (4x default / 8x / 16x) and **OS Filter** (Minimum Phase default / Linear Phase) - both prepare-latched exactly like Lookahead, taking effect at the next host `prepareToPlay()` rather than live
-- **True Peak Guard** - off by default; a measured BS.1770-4 true-peak correction applied after downsampling, turning the Ceiling from a margin-based promise into a measured one
+- **True Peak Guard** - on by default: the final limiter holds true peak at the Ceiling; off, it holds sample peak only
 - **Dither** - Off / 16-bit / 24-bit TPDF dither at the output word length, crossed with **Dither Shape** (Flat / Shaped) and, once Dither is on, **Noise Shaping** (Legacy, default, or Weighted, a psychoacoustically-shaped requantiser)
 - **Delta** and **Unity Gain** - two audition monitor modes, both off by default: Delta replaces the output with what the limiter is removing, Unity Gain trims the output by minus Input Gain so drive amounts can be A/B'd at matched loudness
 - **Metering** - three photoreal needle meters (Gain Reduction / True Peak / LUFS), plus Short-Term/Integrated LUFS available via the processor for any host/test harness
