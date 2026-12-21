@@ -263,6 +263,7 @@ void ApotheosisAudioProcessor::prepareEngine()
     // Lookahead, Oversampling and OS Filter are read only here; see
     // handleAsyncUpdate() for changes made while prepared.
     engine.setLimitStyle (static_cast<int> (limitStyleChoice->load (std::memory_order_relaxed)));
+    engine.setStyleReleaseHold (styleReleaseHold.load (std::memory_order_relaxed));
     engine.setOversamplingFactor (preparedOversampling);
     engine.setOsPhase (preparedOsPhase);
     engine.setTpGuard (tpGuardEnabled->load (std::memory_order_relaxed) >= 0.5f);
@@ -411,6 +412,7 @@ void ApotheosisAudioProcessor::pushLiveParameters() noexcept
     engine.setDitherShape (static_cast<int> (ditherShapeChoice->load (std::memory_order_relaxed)));
 
     engine.setLimitStyle (static_cast<int> (limitStyleChoice->load (std::memory_order_relaxed)));
+    engine.setStyleReleaseHold (styleReleaseHold.load (std::memory_order_relaxed));
     engine.setTpGuard (tpGuardEnabled->load (std::memory_order_relaxed) >= 0.5f);
     engine.setNoiseShaping (static_cast<int> (noiseShapingChoice->load (std::memory_order_relaxed)));
     engine.setDeltaListen (deltaListenEnabled->load (std::memory_order_relaxed) >= 0.5f);
@@ -445,6 +447,10 @@ void ApotheosisAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
     // from the incoming tree keeps its neutral default, which reproduces
     // the older version's behaviour exactly (Guarantee 7 lineage).
     state.setProperty ("stateVersion", "3", nullptr);
+
+    // "2" = non-Classic release with peak hold. A loaded legacy session keeps
+    // "1" through later saves.
+    state.setProperty ("styleRelease", styleReleaseHold.load() ? "2" : "1", nullptr);
 
     const std::unique_ptr<juce::XmlElement> xml (state.createXml());
     copyXmlToBinary (*xml, destData);
@@ -481,6 +487,8 @@ void ApotheosisAudioProcessor::setStateInformation (const void* data, int sizeIn
         if (! std::isfinite (value) || std::abs (value) > static_cast<double> (std::numeric_limits<float>::max()))
             child.setProperty ("value", parameter->convertFrom0to1 (parameter->getDefaultValue()), nullptr);
     }
+
+    styleReleaseHold.store (state.getProperty ("styleRelease").toString() == "2");
 
     apvts.replaceState (state);
 }

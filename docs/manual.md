@@ -242,6 +242,8 @@ The preset bar's own interface text (button labels, menu items, dialog messages)
 - **Set Oversampling and OS Filter at the start of a session, not during it.** They only take effect when the host re-initialises the plugin, so changing one mid-mix and listening for a difference will mislead you. 4x Minimum Phase is a perfectly good default; reach for 16x Linear Phase for archival work, not routinely.
 - **Reach for Stereo Link below 100% only when a hard-panned element is visibly pulling the opposite channel's gain reduction down with it** (check the Wide Image Preserve factory preset as a starting point) - full linking is the safer, more conventional choice for most mastering work.
 
+Transparent, Punchy, Bus and Safe hold the gain demand for 17 ms before releasing, so bass down to about 30 Hz is not modulated cycle by cycle. Sessions saved before this change keep the old release. The factory Default preset selects Transparent; a host's parameter reset still returns Classic.
+
 ## Known limitations
 
 - **The seven v0.4.0 controls have no bespoke editor controls yet.** Style, Oversampling, OS Filter, True Peak Guard, Noise Shaping, Delta and Unity Gain are all host-visible and automatable through the plugin's parameter layout, so every host surfaces them in its generic parameter view - but wiring them into a dedicated editor, and the visual meter for the gain-reduction/true-peak/loudness readouts described above, are both later-milestone (M3) GUI work. The underlying DSP and readout API are already complete.

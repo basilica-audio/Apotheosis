@@ -101,3 +101,28 @@ TEST_CASE ("State round-trip preserves non-default values of every parameter", "
     CHECK (stereoLinkParam->getValue() == Catch::Approx (savedStereoLink).margin (1e-6));
     CHECK (ditherShapeParam->getValue() == Catch::Approx (savedDitherShape).margin (1e-6));
 }
+
+TEST_CASE ("State: the style release generation survives save and load", "[state][releasehold]")
+{
+    const auto savedGeneration = [] (ApotheosisAudioProcessor& processor)
+    {
+        juce::MemoryBlock block;
+        processor.getStateInformation (block);
+        const auto xml = juce::AudioProcessor::getXmlFromBinary (block.getData(), static_cast<int> (block.getSize()));
+        return xml->getStringAttribute ("styleRelease");
+    };
+
+    ApotheosisAudioProcessor fresh;
+    CHECK (savedGeneration (fresh) == "2");
+
+    // A session from before the property existed keeps the old release,
+    // also after it has been saved again.
+    juce::XmlElement legacy (fresh.apvts.state.getType());
+    legacy.setAttribute ("stateVersion", "3");
+    juce::MemoryBlock legacyBlock;
+    juce::AudioProcessor::copyXmlToBinary (legacy, legacyBlock);
+
+    ApotheosisAudioProcessor loaded;
+    loaded.setStateInformation (legacyBlock.getData(), static_cast<int> (legacyBlock.getSize()));
+    CHECK (savedGeneration (loaded) == "1");
+}

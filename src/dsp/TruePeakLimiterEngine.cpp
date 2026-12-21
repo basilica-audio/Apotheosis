@@ -201,7 +201,8 @@ void TruePeakLimiterEngine::prepare (const juce::dsp::ProcessSpec& spec)
     // than the window size, but +1 capacity keeps the ring-index arithmetic
     // safe even at windowSize == 1 (zero lookahead).
     windowSize = lookaheadSamplesOS + 1;
-    slidingCapacity = windowSize + 1;
+    styleHoldWindowSize = juce::jmax (windowSize, juce::roundToInt (styleHoldSeconds * sampleRate) * oversamplingFactor + 1);
+    slidingCapacity = styleHoldWindowSize + 1;
 
     for (int channel = 0; channel < maxChannels; ++channel)
     {
@@ -717,6 +718,11 @@ void TruePeakLimiterEngine::processChunk (juce::dsp::AudioBlock<float>& block)
 
         activeStyle = styleForChunk;
     }
+
+    // The held window extends into the past only, so it adds no latency and
+    // keeps the zero-overshoot property. Classic always uses the lookahead.
+    windowSize = styleForChunk != LimitStyle::classic && styleReleaseHold ? styleHoldWindowSize
+                                                                          : lookaheadSamplesOS + 1;
 
     const auto fsOs = sampleRate * oversamplingFactor;
     StyleTuning styleTuning {};

@@ -517,7 +517,7 @@ TEST_CASE ("T3: dual-stage release matches the double-precision reference recurr
 
 namespace
 {
-    double renderAndMeasureThd (int styleIndex, float lookaheadMs)
+    double renderAndMeasureThd (int styleIndex, float lookaheadMs, bool releaseHold = true)
     {
         constexpr double sampleRate = 48000.0;
         constexpr int blockSize = 2048;
@@ -531,6 +531,7 @@ namespace
         engine.setCeilingDb (-1.0f);
         engine.setReleaseMs (100.0f);
         engine.setLimitStyle (styleIndex);
+        engine.setStyleReleaseHold (releaseHold);
 
         // +3 dB over the ceiling: -1 dBTP ceiling, +2 dBFS sine.
         const auto amplitude = juce::Decibels::decibelsToGain (2.0f);
@@ -572,7 +573,7 @@ TEST_CASE ("T4: 6 dB of sustained 50 Hz limiting is distortion-free at 10 ms loo
     // stages ride into measurable distortion.
     const auto transparentAt10ms = renderAndMeasureThd (styleTransparent, 10.0f);
     const auto classicAt10ms = renderAndMeasureThd (0, 10.0f);
-    const auto transparentAt3ms = renderAndMeasureThd (styleTransparent, 3.0f);
+    const auto transparentAt3ms = renderAndMeasureThd (styleTransparent, 3.0f, false);
 
     CAPTURE (transparentAt10ms, classicAt10ms, transparentAt3ms);
 
@@ -585,8 +586,11 @@ TEST_CASE ("T4: 6 dB of sustained 50 Hz limiting is distortion-free at 10 ms loo
     // (regression-protecting the architecture's existing strength).
     CHECK (classicAt10ms < 0.01);
 
+    // The release hold bridges the half period without the long lookahead.
+    CHECK (renderAndMeasureThd (styleTransparent, 3.0f) < 0.01);
+
     // Sanity check that the measurement can detect distortion at all and
-    // that the window is what prevents it: at 3 ms lookahead (window well
+    // that the window is what prevents it: without the hold, at 3 ms lookahead (window well
     // below the 50 Hz half-period) the same Transparent render distorts
     // by more than an order of magnitude over the 1% bound's headroom.
     CHECK (transparentAt3ms > 10.0 * transparentAt10ms);
@@ -779,4 +783,72 @@ TEST_CASE ("T8: Transparent with Auto Release engaged renders identically at 64-
     // Classic is exempt from this guarantee (documented: its Auto Release
     // depth average updates once per host chunk, the verbatim v0.2.0 law) -
     // nothing asserted for it here by design.
+}
+
+//==============================================================================
+// Release hold: before/after at the default 5 ms lookahead.
+//==============================================================================
+
+TEST_CASE ("Style release hold: 60 Hz distortion drops, 1 kHz stays clean, ceiling and loudness hold",
+           "[style][thd][releasehold]")
+{
+    constexpr double sampleRate = 48000.0;
+    constexpr int totalSamples = 96000;
+    constexpr int analysisSamples = 48000;
+    constexpr int blockSize = 512;
+
+    struct Result { double thd, gainReductionDb, peakDb, rmsDb; };
+
+    const auto render = [&] (double frequency, int style, bool hold)
+    {
+        TruePeakLimiterEngine engine;
+        engine.prepare ({ sampleRate, static_cast<juce::uint32> (blockSize), 2 });
+        engine.setCeilingDb (-1.0f);
+        engine.setLimitStyle (style);
+        engine.setStyleReleaseHold (hold);
+
+        juce::AudioBuffer<float> buffer (2, totalSamples);
+        // 6 dB over the ceiling.
+        TestHelpers::fillWithSine (buffer, sampleRate, frequency, juce::Decibels::decibelsToGain (5.0f));
+
+        juce::dsp::AudioBlock<float> whole (buffer);
+        float deepest = 0.0f;
+
+        for (int position = 0; position < totalSamples; position += blockSize)
+        {
+            const auto samples = std::min (blockSize, totalSamples - position);
+            auto chunk = whole.getSubBlock (static_cast<size_t> (position), static_cast<size_t> (samples));
+            engine.process (chunk);
+            deepest = std::min (deepest, engine.getGainReductionDb());
+        }
+
+        const auto start = totalSamples - analysisSamples;
+
+        return Result { TestHelpers::measureThd (buffer, 0, start, analysisSamples, sampleRate, frequency),
+                        static_cast<double> (deepest),
+                        static_cast<double> (juce::Decibels::gainToDecibels (buffer.getMagnitude (0, start, analysisSamples))),
+                        static_cast<double> (juce::Decibels::gainToDecibels (buffer.getRMSLevel (0, start, analysisSamples))) };
+    };
+
+    for (const auto style : { styleTransparent, stylePunchy, styleBus, styleSafe })
+    {
+        for (const auto frequency : { 60.0, 1000.0 })
+        {
+            const auto before = render (frequency, style, false);
+            const auto after = render (frequency, style, true);
+
+            WARN (styleName (style) << " " << frequency << " Hz | THD % " << before.thd * 100.0 << " -> " << after.thd * 100.0
+                  << " | GR dB " << before.gainReductionDb << " -> " << after.gainReductionDb
+                  << " | peak dBFS " << before.peakDb << " -> " << after.peakDb
+                  << " | RMS dBFS " << before.rmsDb << " -> " << after.rmsDb);
+
+            CHECK (after.thd < 0.005);
+            CHECK (after.peakDb <= -1.0 + 0.001);
+            // No more than 1 dB of loudness given up for the lower distortion.
+            CHECK (after.rmsDb > before.rmsDb - 1.0);
+
+            if (frequency < 100.0)
+                CHECK (after.thd < 0.5 * before.thd);
+        }
+    }
 }
