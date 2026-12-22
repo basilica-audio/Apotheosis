@@ -18,6 +18,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   detector of that limiter: On holds true peak (BS.1770-4 4x meter), Off holds
   sample peak. Saved states that contain the parameter keep their value; states
   from before it existed get On.
+- **Sound change** in the Transparent, Punchy, Bus and Safe styles: the gain
+  demand is held for 17 ms before the release, so low notes no longer ride the
+  release (less bass distortion). Sessions saved earlier keep the old release.
+- **Sound change**: factory presets, including Default, now use the Transparent
+  style (Punchy Loud Style and Safe Archival keep theirs); Punchy Loud Style
+  has True Peak Guard On.
 - Reported latency grows by 19 samples below 176.4 kHz (15 samples above).
 - **Sound change** while Ceiling is automated: it is applied per sample instead
   of once per host block.

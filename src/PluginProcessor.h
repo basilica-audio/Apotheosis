@@ -151,6 +151,8 @@ private:
     // osPhaseChoice are prepare-latched (read in prepareToPlay() only, like
     // lookaheadMs); the rest are pushed every block.
     std::atomic<float>* limitStyleChoice = nullptr;
+    // False only for sessions saved before the style release hold existed.
+    std::atomic<bool> styleReleaseHold { true };
     std::atomic<float>* oversamplingChoice = nullptr;
     std::atomic<float>* osPhaseChoice = nullptr;
     std::atomic<float>* tpGuardEnabled = nullptr;

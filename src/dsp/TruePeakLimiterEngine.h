@@ -191,6 +191,11 @@ public:
     void setOversamplingFactor (int newOversamplingChoiceIndex) noexcept; // 0 = 4x, 1 = 8x, 2 = 16x
     void setOsPhase (int newOsPhaseIndex) noexcept; // 0 = Minimum Phase, 1 = Linear Phase
     void setTpGuard (bool shouldEnableTpGuard) noexcept;
+
+    // Non-Classic styles hold the gain demand for styleHoldSeconds (window
+    // past + future) so the release does not follow the cycles of low notes.
+    // Off reproduces the v0.6.1 release, for sessions saved with it.
+    void setStyleReleaseHold (bool shouldHold) noexcept { styleReleaseHold = shouldHold; }
     void setNoiseShaping (int newNoiseShapingIndex) noexcept;
     void setDeltaListen (bool shouldEnableDeltaListen) noexcept;
     void setUnityGainMonitor (bool shouldEnableUnityGainMonitor) noexcept;
@@ -388,6 +393,11 @@ private:
     int slidingCount[maxChannels] = { 0, 0 };
     juce::int64 slidingSampleCounter = 0;
     int windowSize = 1;
+
+    // 17 ms spans a half period down to 30 Hz.
+    static constexpr double styleHoldSeconds = 0.017;
+    int styleHoldWindowSize = 1;
+    bool styleReleaseHold = true;
 
     int lookaheadSamplesBase = 0;
     int lookaheadSamplesOS = 0;

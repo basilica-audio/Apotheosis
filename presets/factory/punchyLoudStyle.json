@@ -19,7 +19,7 @@
         "limitStyle": 2,
         "oversampling": 1,
         "osPhase": 0,
-        "tpGuard": 0.0,
+        "tpGuard": 1.0,
         "noiseShaping": 0,
         "deltaListen": 0.0,
         "unityGainMonitor": 0.0

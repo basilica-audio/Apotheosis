@@ -179,7 +179,9 @@ TEST_CASE ("v0.4.0 parameters: IDs resolve, defaults are neutral, ranges/choices
     {
         auto* param = dynamic_cast<juce::AudioParameterChoice*> (apvts.getParameter (ParamIDs::limitStyle));
         REQUIRE (param != nullptr);
-        CHECK (param->getIndex() == 0);
+        // The layout default stays Classic; the factory Default preset selects Transparent.
+        const auto* ranged = apvts.getParameter (ParamIDs::limitStyle);
+        CHECK (juce::roundToInt (ranged->convertFrom0to1 (ranged->getDefaultValue())) == 0);
         CHECK (param->choices.size() == 5);
         CHECK (param->choices[0] == "Classic");
         CHECK (param->choices[1] == "Transparent");

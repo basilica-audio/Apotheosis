@@ -15,6 +15,7 @@
         "attack": 0.0,
         "autoRelease": 100.0,
         "stereoLink": 100.0,
-        "ditherShape": 0
+        "ditherShape": 0,
+        "limitStyle": 1
     }
 }
